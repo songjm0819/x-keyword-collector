@@ -3,13 +3,14 @@ X(트위터) 키워드 자동 수집 -> 구글 시트 누적 저장
 ------------------------------------------------
 매일 실행 시:
   1) 한국시간(KST) 기준 "어제" 00:00 ~ 23:59:59 구간을 계산
-  2) twitterapi.io Advanced Search API로 해당 구간의 키워드 트윗을 모두 수집
+  2) twitterapi.io 또는 Sorsa API로 해당 구간의 키워드 트윗을 모두 수집
      (until_time 슬라이딩 방식 - cursor 미사용, 무한루프 방지)
   3) 구글 시트 '트위터누적' 탭에 다음날 데이터가 기존 데이터 아래로 이어붙도록 append
   4) 같은 시트의 집계 영역(또는 별도 셀)에 '날짜별 수집 개수'를 자동 기록
 
 환경변수로 받는 값 (GitHub Actions Secrets 로 주입):
-  TWITTERAPI_IO_KEY        : twitterapi.io API 키
+  SORSA_API_KEY            : 선택 사항. 설정하면 Sorsa를 우선 사용하며 요청마다 비용이 발생할 수 있음
+  TWITTERAPI_IO_KEY        : Sorsa를 사용하지 않을 때 필요한 twitterapi.io API 키
   GOOGLE_SERVICE_ACCOUNT   : 구글 서비스 계정 JSON 전체 내용(문자열)
   SPREADSHEET_ID           : 구글 시트 문서 ID (URL 중간의 긴 문자열)
   SEARCH_KEYWORD            (선택) : 검색 키워드. 미지정 시 기본값 "생리대"
@@ -82,6 +83,27 @@ def parse_twitter_time(s: str) -> int:
 
 
 def api_get(api_key: str, params: dict) -> dict:
+    sorsa_key = os.environ.get("SORSA_API_KEY", "").strip()
+    if sorsa_key:
+        resp = requests.post(
+            "https://api.sorsa.io/v3/search-tweets",
+            headers={"ApiKey": sorsa_key},
+            json={"query": params["query"], "order": "latest"},
+            timeout=REQUEST_TIMEOUT,
+        )
+        resp.raise_for_status()
+        tweets = []
+        for t in resp.json()["tweets"]:
+            user = t.get("user") or {}
+            tweets.append({
+                "id": t["id"], "createdAt": t["created_at"], "text": t.get("full_text", ""),
+                "isRetweet": bool(t.get("retweeted_status")),
+                "author": {"id": user.get("id", ""), "userName": user.get("username", ""),
+                           "name": user.get("display_name", "")},
+                "likeCount": t.get("likes_count", 0), "replyCount": t.get("reply_count", 0),
+                "retweetCount": t.get("retweet_count", 0), "viewCount": t.get("view_count", 0),
+            })
+        return {"tweets": tweets}
     headers = {"x-api-key": api_key}
     last_err = None
     for attempt in range(RETRY_COUNT):
@@ -265,7 +287,7 @@ def get_gspread_client():
 
 
 def main():
-    api_key = env_or_die("TWITTERAPI_IO_KEY")
+    api_key = "" if os.environ.get("SORSA_API_KEY", "").strip() else env_or_die("TWITTERAPI_IO_KEY")
     spreadsheet_id = env_or_die("SPREADSHEET_ID")
     keyword = os.environ.get("SEARCH_KEYWORD", "생리대")
 
